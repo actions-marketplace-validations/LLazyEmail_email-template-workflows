@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renders email templates, writes index.html / rendered.txt (and failed.txt) into
+# Renders source files, writes index.html / rendered.txt (and failed.txt) into
 # the artifact directory, and sets the step outputs.
 #
 # Run from the working directory. Configuration comes from the environment (see
@@ -29,12 +29,25 @@ ARTIFACT_DIRECTORY=${ARTIFACT_DIRECTORY:-}
 ARTIFACT_NAME=${ARTIFACT_NAME:-}
 WORKDIR=${WORKDIR:-.}
 FAIL_FAST=${FAIL_FAST:-true}
-SIZE_LIMIT_KB=${SIZE_LIMIT_KB:-102}
+SIZE_LIMIT_KB=${SIZE_LIMIT_KB:-0}
 JOB_SUMMARY=${JOB_SUMMARY:-true}
-PRODUCT_NAME=${PRODUCT_NAME:-emails}
+PRODUCT_NAME=${PRODUCT_NAME:-files}
 COMMENT_HEADING=${COMMENT_HEADING:-}
+FILE_PATTERN=${FILE_PATTERN:-*.html}
+CONFIG=${CONFIG:-}
 OUT=${GITHUB_OUTPUT:-/dev/null}
 SUMMARY=${GITHUB_STEP_SUMMARY:-/dev/null}
+
+# Optional config file. Explicit environment / action inputs win.
+# load-config.js prints shell assignments only for keys still at default.
+if [ -n "$CONFIG" ]; then
+  script_dir=$(cd "$(dirname "$0")" && pwd)
+  assignments=$(node "$script_dir/load-config.js" "$CONFIG")
+  if [ -n "$assignments" ]; then
+    # shellcheck disable=SC1090
+    eval "$assignments"
+  fi
+fi
 
 case "$SIZE_LIMIT_KB" in
   '' | *[!0-9]*)
@@ -58,10 +71,11 @@ rel() {
   node -e 'console.log(require("path").relative(process.argv[1],process.argv[2]).split("\\").join("/"))' "$1" "$2"
 }
 
+# HTML-escape $1. Value is passed as an env var so node -e's argv layout
+# cannot get in the way. Entities are built at runtime so the source never
+# contains the literal sequences.
 esc() {
-  # Build HTML entities at runtime so the source never contains the literal entities
-  # (avoids tools that unescape & etc. when the file is written).
-  node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const a=String.fromCharCode(38);console.log(s.replace(/&/g,a+"amp;").replace(/</g,a+"lt;").replace(/>/g,a+"gt;").replace(/"/g,a+"quot;").replace(/\n$/,""))})'
+  ESC_IN=$1 node -e 'const a=String.fromCharCode(38);const s=process.env.ESC_IN||"";process.stdout.write(s.replace(/&/g,a+"amp;").replace(/</g,a+"lt;").replace(/>/g,a+"gt;").replace(/"/g,a+"quot;"))'
 }
 
 trim() {
@@ -127,12 +141,12 @@ explain_failure() {
   echo "----------------------------------------"
   echo "Common next checks:"
   if [ -n "$BUILD_COMMAND" ]; then
-    echo "  - Does the build-command run on its own with EMAIL_TEMPLATE_INPUT and EMAIL_TEMPLATE_OUTPUT set?"
+    echo "  - Does the build-command run on its own with FILE_INPUT and FILE_OUTPUT set?"
   else
     echo "  - Does the script exist in package.json?"
     echo "  - Does the script accept the arguments the action passes (see input-flag and output-flag)?"
   fi
-  echo "  - Did it write a non-empty HTML file at the expected path?"
+  echo "  - Did it write a non-empty file at the expected path?"
   echo "  - Look at the lines above for the tool's own output (tsc, node, mjml, ...)."
   echo ""
 }
@@ -194,14 +208,17 @@ validate_one() {
   return 0
 }
 
-# Render one template. Exposes EMAIL_TEMPLATE_INPUT / EMAIL_TEMPLATE_OUTPUT to
-# build-command, validate-command and to the npm scripts.
+# Render one file. Exposes FILE_INPUT / FILE_OUTPUT (and the legacy
+# EMAIL_TEMPLATE_INPUT / EMAIL_TEMPLATE_OUTPUT) to build-command,
+# validate-command and to the npm scripts.
 render_one() {
   local input=$1 output=$2
   FAIL_WHAT=""
   FAIL_DETAIL=""
   FAILURE_CAUSE=""
   FAILURE_TAIL=""
+  export FILE_INPUT=$input
+  export FILE_OUTPUT=$output
   export EMAIL_TEMPLATE_INPUT=$input
   export EMAIL_TEMPLATE_OUTPUT=$output
   if [ -n "$BUILD_COMMAND" ]; then
@@ -221,7 +238,7 @@ render_one() {
     echo "  script: $PM run $BUILD_SCRIPT ${ARGS[*]}"
     if ! run_captured run_script "$BUILD_SCRIPT" "${ARGS[@]}"; then
       FAIL_WHAT="render failed for $input"
-      FAIL_DETAIL="$PM run $BUILD_SCRIPT exited non-zero while rendering:\n  input:  $input\n  output: $output\n\nThe cause is below (for example a tsc error, a missing template, or a non-zero exit from the node process). Fix the consumer script or its dependencies, then re-run."
+      FAIL_DETAIL="$PM run $BUILD_SCRIPT exited non-zero while rendering:\n  input:  $input\n  output: $output\n\nThe cause is below (for example a tsc error, a missing source, or a non-zero exit from the node process). Fix the consumer script or its dependencies, then re-run."
       return 1
     fi
   fi
@@ -251,7 +268,7 @@ if [ -n "$COMMAND" ]; then
   fi
   echo "running command: $COMMAND"
   if ! run_captured bash -c "$COMMAND"; then
-    explain_failure "command mode failed" "The command exited non-zero:\n  $COMMAND\n\nNo HTML was indexed. The cause is below."
+    explain_failure "command mode failed" "The command exited non-zero:\n  $COMMAND\n\nNo files were indexed. The cause is below."
     exit 1
   fi
   outdir=$ARTIFACT_DIRECTORY
@@ -259,9 +276,25 @@ if [ -n "$COMMAND" ]; then
     explain_failure "artifact-directory not found" "artifact-directory '$outdir' does not exist after the command ran. It is relative to working-directory."
     exit 1
   fi
+  # Index files matching FILE_PATTERN (default *.html). Space-separated globs.
+  # Always exclude index.html so the generated listing is not indexed.
+  # Build find predicates as an array (shellcheck-clean, bash 3.2 safe).
+  find_args=()
+  first=true
+  for pat in $FILE_PATTERN; do
+    if [ "$first" = true ]; then
+      find_args+=(-name "$pat")
+      first=false
+    else
+      find_args+=(-o -name "$pat")
+    fi
+  done
+  if [ "${#find_args[@]}" -eq 0 ]; then
+    find_args=(-name '*.html')
+  fi
   while IFS= read -r f; do
     rendered+=("$f")
-  done < <(find "$outdir" -type f -name '*.html' ! -name 'index.html' | sort)
+  done < <(find "$outdir" -type f \( "${find_args[@]}" \) ! -name 'index.html' | sort)
 else
   if [ -z "$BUILD_COMMAND" ]; then
     if [ -z "$BUILD_SCRIPT" ]; then
@@ -315,9 +348,9 @@ fi
 
 if [ "${#rendered[@]}" -eq 0 ]; then
   if [ "${#failed[@]}" -gt 0 ]; then
-    echo "::error::All ${#failed[@]} template(s) failed to render."
+    echo "::error::All ${#failed[@]} file(s) failed to render."
   else
-    explain_failure "No templates rendered" "Set command plus artifact-directory, templates, input plus output, or build-command with templates. Nothing was written."
+    explain_failure "No files rendered" "Set command plus artifact-directory, templates, input plus output, or build-command with templates. Nothing was written."
   fi
   exit 1
 fi
@@ -334,7 +367,11 @@ for f in "${rendered[@]}"; do
   bytes=$(wc -c < "$f" | tr -d '[:space:]')
   sizes+=("$bytes")
   if [ "$SIZE_LIMIT_KB" -gt 0 ] && [ "$bytes" -gt $((SIZE_LIMIT_KB * 1024)) ]; then
-    echo "::warning file=$WORKDIR/$f,title=Email may be clipped::$f is $(size_kb "$bytes") KB, over the size-limit-kb of $SIZE_LIMIT_KB KB. Gmail clips messages larger than about 102 KB."
+    if [ "$PRODUCT_NAME" = "emails" ]; then
+      echo "::warning file=$WORKDIR/$f,title=Email may be clipped::$f is $(size_kb "$bytes") KB, over the size-limit-kb of $SIZE_LIMIT_KB KB. Gmail clips messages larger than about 102 KB."
+    else
+      echo "::warning file=$WORKDIR/$f,title=File may be large::$f is $(size_kb "$bytes") KB, over the size-limit-kb of $SIZE_LIMIT_KB KB."
+    fi
   fi
 done
 
@@ -347,7 +384,7 @@ index_title="Rendered $PRODUCT_NAME"
   echo '<ul>'
   i=0
   for f in "${rendered[@]}"; do
-    name=$(rel "$outdir" "$f" | esc)
+    name=$(esc "$(rel "$outdir" "$f")")
     echo "<li><a href=\"$name\">$name</a> <small>($(size_kb "${sizes[$i]}") KB)</small></li>"
     i=$((i + 1))
   done
@@ -356,7 +393,7 @@ index_title="Rendered $PRODUCT_NAME"
     echo '<h2>Failed</h2>'
     echo '<ul>'
     for f in "${failed[@]}"; do
-      echo "<li>$(printf '%s' "$f" | esc)</li>"
+      echo "<li>$(esc "$f")</li>"
     done
     echo '</ul>'
   fi
@@ -399,8 +436,10 @@ fi
 {
   echo "html-count=${#rendered[@]}"
   echo "html-path=$WORKDIR/${rendered[0]}"
+  echo "file-count=${#rendered[@]}"
+  echo "file-path=$WORKDIR/${rendered[0]}"
   echo "artifact-dir=$WORKDIR/$outdir"
   echo "failed-count=${#failed[@]}"
 } >> "$OUT"
 
-echo "rendered ${#rendered[@]} template(s) into $outdir (${#failed[@]} failed)"
+echo "rendered ${#rendered[@]} file(s) into $outdir (${#failed[@]} failed)"

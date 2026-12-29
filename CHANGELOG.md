@@ -2,9 +2,71 @@
 
 All notable changes to `LLazyEmail/email-template-workflows` are listed here.
 
+## [3.1.1] - 2026-12-21
+
+### Added
+
+- Add a report-only CI check that the README Table of Contents matches the ## / ### headings.
+
+## [3.1.0] - 2026-11-03
+
+### Removed
+
+- Remove the cross-repo `cascade-bumps` workflow and `CASCADE_TOKEN` docs. Consumers update `LLazyEmail/email-template-workflows` through their own Renovate or Dependabot config; see `docs/keeping-consumers-up-to-date.md`.
+
+## [3.0.0] - 2026-11-03
+
+### Changed
+
+- Generic public API: action name is now Render Static Artifacts; defaults are product-name=files, size-limit-kb=0, artifact-name=rendered. Builds receive FILE_INPUT and FILE_OUTPUT (EMAIL_TEMPLATE_* still set for compatibility). html-path and html-count remain as aliases of file-path and file-count. Pin @v2 to keep the old defaults.
+
+## [2.7.1] - 2026-11-03
+
+### Changed
+
+- Documented the `config` file input in the agent guides (AGENTS.md, agent playbook, llms.txt): config fills defaults and explicit `with:` inputs win.
+
+## [2.7.0] - 2026-11-01
+
+### Added
+
+- `config` input: path to a JSON or simple YAML file whose keys match action inputs. Explicit `with:` values always win; the file fills in the rest. Reduces long flag lists for non-email and multi-project use.
+
+## [2.6.0] - 2026-10-31
+
+### Added
+
+- Add `file-path` and `file-count` output aliases, and make the size warning title generic when `product-name` is not `emails`.
+
+### Fixed
+
+- Rewrite the FILE_PATTERN find expression as an array so shellcheck is clean (SC2086/SC2089/SC2090).
+
+## [2.5.0] - 2026-10-30
+
+### Added
+
+- Auto-publish on merge: after a release PR lands, create the vX.Y.Z tag and GitHub Release from CHANGELOG.md, and move the floating major tag (v2). Ports documentation-actions #27 plus the GITHUB_TOKEN major-tag fix. Idempotent so a missed release (for example v2.4.0 already on CHANGELOG) is published on the first run when the tag is still missing.
+
+## [2.4.0] - 2026-10-30
+
+### Added
+
+- `.changelog/` fragment workflow: per-PR entry files with required `semver:`
+  (+ optional `type:`), `scripts/changelog-check.sh` and a unit test, PR
+  validation workflow, and a post-merge release-PR workflow
+  (`dottics/actions-changelog@v2.0.2`, SHA-pinned) that compiles waiting entries
+  into `CHANGELOG.md`. Existing hand-edited changelog history and the floating
+  major-tag `release.yml` stay in place.
+
+### Fixed
+
+- Release PRs on rel/vX.Y.Z no longer fail CI: changelog validation skips them and the changelog unit test uses a fixture instead of a real entry.
+
 ## [Unreleased]
 
 ### Added
+- `file-pattern` input (default `*.html`): in command mode, index files matching the given glob (or space-separated globs) instead of only `*.html`. Existing email workflows are unchanged. Enables the action for docs, catalogs, or any other file type produced by a build.
 - `zip-artifact` input (default `false`): when true, packs the rendered directory into a zip named after `artifact-name` before upload. The zip sits inside the artifact so both the browsable files and a single downloadable archive are available. Useful for a later online-editor "download zip" flow and for consumers that prefer an archive.
 - `product-name` input (default `emails`): used in index.html title, job summary heading, and PR comment so non-email projects can adopt the action without email-specific language. Existing users see no change.
 - `comment-heading` input: optional full override of the PR comment heading.
@@ -73,3 +135,12 @@ All notable changes to `LLazyEmail/email-template-workflows` are listed here.
 
 ### Removed
 - `example-workflow.yml` at the repository root. It posted its own comment on top of the built-in one. Use `examples/` instead.
+
+[3.1.1]: https://github.com/LLazyEmail/email-template-workflows/compare/v3.1.0...v3.1.1
+[3.1.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v3.0.0...v3.1.0
+[3.0.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.7.1...v3.0.0
+[2.7.1]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.7.0...v2.7.1
+[2.7.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.6.0...v2.7.0
+[2.6.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.5.0...v2.6.0
+[2.5.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.4.0...v2.5.0
+[2.4.0]: https://github.com/LLazyEmail/email-template-workflows/compare/v2.3.0...v2.4.0
